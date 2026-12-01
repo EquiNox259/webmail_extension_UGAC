@@ -10,6 +10,7 @@ const CHAT_SUGGESTIONS = [
   "Any deadlines in the next 7 days?",
   "Any quizzes, exams or submissions coming up?",
   "What events or talks are happening this week?",
+  "Any new Moodle posts or announcements?",
 ];
 
 let chatBusy = false;
@@ -40,7 +41,8 @@ function formatChatInline(html, uidById, infoById = {}) {
   out = out.replace(/`([^`]+)`/g, "<code>$1</code>");
   out = out.replace(/(^|[\s(])\*(?!\s)([^*]+?)\*(?=[\s).,;:!?]|$)/g, "$1$2"); // *italic* -> plain
   out = out.replace(/\*/g, "");
-  out = out.replace(/\s*((?:\[E\d+\](?:[\s,]*(?=\[E\d))?)+)/g, (match, group) => {
+  // Accepts [E3], [E3][E5] and the list form Gemini sometimes writes: [E16, E216].
+  out = out.replace(/\s*((?:\[E\d+(?:\s*[,;]\s*E\d+)*\](?:[\s,]*(?=\[E\d))?)+)/g, (match, group) => {
     const seen = new Set();
     const icons = [];
     for (const found of group.matchAll(/E(\d+)/g)) {
@@ -114,12 +116,12 @@ function trimToCompleteLines(text) {
 
 function collectChatCitations(text, uidById) {
   const found = {};
-  const pattern = /\[(E\d+)\]/g;
-  let match = pattern.exec(String(text || ""));
-  while (match) {
-    const key = String(Number(match[1].slice(1)));
-    if (uidById[key]) found[key] = uidById[key];
-    match = pattern.exec(String(text || ""));
+  const pattern = /\[(E\d+(?:\s*[,;]\s*E\d+)*)\]/g;
+  for (const match of String(text || "").matchAll(pattern)) {
+    for (const id of match[1].matchAll(/E(\d+)/g)) {
+      const key = String(Number(id[1]));
+      if (uidById[key]) found[key] = uidById[key];
+    }
   }
   return found;
 }
@@ -232,7 +234,7 @@ async function clearActiveChat() {
   const messages = document.getElementById("chat-messages");
   if (messages) {
     messages.innerHTML =
-      '<div class="chat-bubble chat-assistant"><p>Chat cleared. Ask me anything about your mail.</p></div>';
+      '<div class="chat-bubble chat-assistant"><p>Chat cleared. I can see mails from the last 15 days, plus older ones with dates still coming up.</p></div>';
   }
   setChatStatus("");
 }
@@ -247,7 +249,7 @@ function wireChatClearButton() {
 
 function sendChatPayload(payload, model, uidById) {
   return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ type: "GEMINI_SUMMARY", payload, model }, (response) => {
+    chrome.runtime.sendMessage({ type: "GEMINI_SUMMARY", payload, model, timeoutMs: 90000 }, (response) => {
       if (chrome.runtime.lastError) {
         resolve({ ok: false, error: chrome.runtime.lastError.message || "Extension message failed." });
         return;
@@ -406,12 +408,13 @@ async function handleChatSend() {
     let note = "";
     if (!prep.ok) {
       const meta = await getMailWindowMeta();
-      if (!meta || !meta.syncedAt) {
+      const helpOnly = typeof guideIsHelpQuestion === "function" && guideIsHelpQuestion(question);
+      if ((!meta || !meta.syncedAt) && !helpOnly) {
         if (thinking) thinking.remove();
         renderChatBubble("assistant", `<p>${escapeChatHtml(prep.error || "Could not sync your inbox.")}</p>`);
         return;
       }
-      note = `Couldn't refresh, using mails synced at ${formatSyncTime(meta.syncedAt)}.`;
+      if (meta && meta.syncedAt) note = `Couldn't refresh, using mails synced at ${formatSyncTime(meta.syncedAt)}.`;
     }
 
     // A live seconds counter, so a slow Gemini never looks like a frozen panel.
@@ -428,7 +431,7 @@ async function handleChatSend() {
     const queryVector = await requestQueryVector(question);
     const context = await buildMailContext(question, { queryVector });
     timings.search = Date.now() - t0;
-    const model = (await chatStorage(["selectedModel"])).selectedModel || "gemini-3.8-flash";
+    const model = (await chatStorage(["selectedModel"])).selectedModel || "gemini-3.5-flash-lite";
 
     // The mail open in webmail right now joins the question: a short body
     // plus its files — PDF text through the backend, images as real image
@@ -476,7 +479,8 @@ async function handleChatSend() {
     const payload = {
       systemInstruction: { parts: [{ text: context.systemText }] },
       contents,
-      generationConfig: { temperature: 0.3, maxOutputTokens: CHAT_MAX_OUTPUT_TOKENS },
+      // Low thinking keeps answers quick; the facts are all in the context.
+      generationConfig: { temperature: 0.3, maxOutputTokens: CHAT_MAX_OUTPUT_TOKENS, thinkingConfig: { thinkingLevel: "low" } },
     };
 
     if (openMail) timings.openMail = Date.now() - t0;
@@ -525,6 +529,15 @@ async function handleChatSend() {
     Object.keys(uids).forEach((key) => {
       if (context.infoById && context.infoById[key]) titles[key] = context.infoById[key];
     });
+    // Questions about what is coming up get a plain reminder of what the
+    // chat can see, so a missing old announcement is not a surprise.
+    const range = typeof retParseTime === "function" ? retParseTime(question, new Date()) : null;
+    const looksAhead = (range && range.end && range.end > new Date()) ||
+      (typeof retIntents === "function" && retIntents(question).some((intent) => intent.future));
+    if (looksAhead) {
+      const scope = "Based on mails from the last 15 days, plus older ones with dates still ahead. Older announcements may be missing.";
+      note = note ? `${note} ${scope}` : scope;
+    }
     const entry = { role: "assistant", text: answer.text, uids, titles, note };
     renderChatMessage({ ...entry, uids: answer.uidById || {} });
 

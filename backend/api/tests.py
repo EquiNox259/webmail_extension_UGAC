@@ -111,15 +111,15 @@ class DailySummaryHelpersTests(SimpleTestCase):
 
         self.assertFalse(should_retry_imap_with_compatibility(exc))
 
-    def test_resolve_proxy_request_uses_supported_model(self):
+    def test_resolve_proxy_request_always_uses_flash_lite(self):
         model, payload = resolve_proxy_request(
             {
-                "model": "gemini-2.5-pro",
+                "model": "gemini-3.8-flash",
                 "payload": {"contents": [{"parts": [{"text": "Hello"}]}]},
             }
         )
 
-        self.assertEqual(model, "gemini-2.5-pro")
+        self.assertEqual(model, "gemini-3.5-flash-lite")
         self.assertEqual(payload["contents"][0]["parts"][0]["text"], "Hello")
 
     def test_resolve_proxy_request_falls_back_for_unknown_model(self):
@@ -130,7 +130,7 @@ class DailySummaryHelpersTests(SimpleTestCase):
             }
         )
 
-        self.assertEqual(model, "gemini-3.8-flash")
+        self.assertEqual(model, "gemini-3.5-flash-lite")
         self.assertEqual(payload["contents"][0]["parts"][0]["text"], "Hello")
 
     @override_settings(GEMINI_PROXY_MAX_TEXT_CHARS=10, GEMINI_PROXY_MAX_OUTPUT_TOKENS=512)

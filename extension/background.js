@@ -1,6 +1,8 @@
 // Mail filter, local mail store and the inbox prep job (sync + local search
 // vectors) are shared with the side panel.
-importScripts("sensitive.js", "store.js", "inbox-prep.js");
+// retrieval.js gives store.js the date reader that keeps older mails with
+// upcoming dates.
+importScripts("sensitive.js", "retrieval.js", "store.js", "inbox-prep.js");
 
 const sidePanelStateByTab = new Map();
 
@@ -369,13 +371,19 @@ if (chrome.sidePanel.onClosed) {
 const RETIRED_GEMINI_MODELS = {
   "gemini-2.5-flash": "gemini-3.8-flash",
   "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+  "gemini-2.5-pro": "gemini-3.8-flash",
+  "gemini-3-flash-preview": "gemini-3.8-flash",
+  "gemini-3.1-flash-lite-preview": "gemini-3.5-flash-lite",
+  "gemini-3.1-pro-preview": "gemini-3.8-flash",
 };
 const FALLBACK_GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
-const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
 function resolveGeminiModel(model) {
   const chosen = model || DEFAULT_GEMINI_MODEL;
-  return RETIRED_GEMINI_MODELS[chosen] || chosen;
+  const upgraded = RETIRED_GEMINI_MODELS[chosen] || chosen;
+  // Same rule as the popup: anything outside the supported list uses the default.
+  return FALLBACK_GEMINI_MODELS.includes(upgraded) ? upgraded : DEFAULT_GEMINI_MODEL;
 }
 
 function buildGeminiModelCandidates(model) {
@@ -457,7 +465,7 @@ async function handleGeminiProxy(req, sendResponse) {
   chrome.storage.local.get(['customApiKey', 'selectedModel'], async (data) => {
     const hasCustomKey = !!data.customApiKey;
 
-    const payload = req.payload || {
+    let payload = req.payload || {
       contents: [{
         parts: [
           { text: req.prompt },
@@ -470,7 +478,7 @@ async function handleGeminiProxy(req, sendResponse) {
     const timeoutMs = Math.min(Math.max(Number(req.timeoutMs) || GEMINI_TIMEOUT_MS, 10000), GEMINI_TIMEOUT_MAX_MS);
 
     try {
-      const candidates = buildGeminiModelCandidates(req.model || data.selectedModel);
+      const candidates = buildGeminiModelCandidates(DEFAULT_GEMINI_MODEL); // model is fixed; users cannot pick one
       let res = null;
       let lastError = "";
 
@@ -497,6 +505,15 @@ async function handleGeminiProxy(req, sendResponse) {
           const errJson = await res.json().catch(() => ({}));
           lastError = extractGeminiErrorMessage(errJson, status);
           res = null;
+
+          // A model that does not take a thinking level: ask again without it.
+          const config = payload.generationConfig;
+          if (config && config.thinkingConfig && /thinking/i.test(lastError)) {
+            payload = { ...payload, generationConfig: { ...config } };
+            delete payload.generationConfig.thinkingConfig;
+            attempt -= 1;
+            continue;
+          }
 
           if (isModelBusyError(lastError, status)) {
             if (attempt === 0) await new Promise((r) => setTimeout(r, 2500));

@@ -1,4 +1,4 @@
-const DEFAULT_MODEL = "gemini-3.8-flash";
+const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 const SUPPORTED_CUSTOM_MODELS = [
   "gemini-3.8-flash",
   "gemini-3.5-flash-lite",
@@ -56,8 +56,14 @@ async function refreshMailWindowStatus(state) {
   }
   const count = typeof meta.count === "number" ? meta.count : "?";
   const searchNote = state && state.embedError ? " · keyword search only" : "";
+  const day = (value) => {
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  };
+  const range = day(meta.windowStart) && day(meta.windowEnd) ? ` from ${day(meta.windowStart)} – ${day(meta.windowEnd)}` : " (last 15 days)";
+  const older = meta.keptOlder ? ` + ${meta.keptOlder} older with upcoming dates` : "";
   statusEl.textContent =
-    `${count} mails ready · synced ${formatPrepTime(meta.syncedAt)}${searchNote} · via ${await currentBackendLabel()}`;
+    `${count} mails${range}${older} ready · synced ${formatPrepTime(meta.syncedAt)}${searchNote} · via ${await currentBackendLabel()}`;
 }
 
 async function currentBackendLabel() {
@@ -227,10 +233,39 @@ function toggleAccordion(section) {
 function syncHeaderTools() {
   const profileBtn = document.getElementById("headerProfileBtn");
   const settingsBtn = document.getElementById("headerSettingsBtn");
+  const helpBtn = document.getElementById("headerHelpBtn");
+  const helpOpen = !!document.getElementById("help-section")?.classList.contains("is-open");
+  if (helpBtn) helpBtn.classList.toggle("is-active", helpOpen);
   const profileOpen = !!document.getElementById("profile-section")?.classList.contains("is-open");
   const settingsOpen = !!document.getElementById("settings-section")?.classList.contains("is-open");
   if (profileBtn) profileBtn.classList.toggle("is-active", profileOpen);
   if (settingsBtn) settingsBtn.classList.toggle("is-active", settingsOpen);
+}
+
+// Fills the "How to use" sheet from EXTENSION_GUIDE (guide.js). Built with
+// DOM nodes, not innerHTML, so the guide text is never parsed as HTML.
+function renderHelpGuide() {
+  const host = document.getElementById("help-guide");
+  if (!host || typeof EXTENSION_GUIDE === "undefined" || host.childElementCount) return;
+  EXTENSION_GUIDE.forEach((section, index) => {
+    if (index) {
+      const divider = document.createElement("div");
+      divider.className = "settings-divider";
+      host.appendChild(divider);
+    }
+    const title = document.createElement("h3");
+    title.className = "sheet-section-title";
+    title.textContent = section.title;
+    host.appendChild(title);
+    const list = document.createElement("ul");
+    list.className = "help-guide-list";
+    section.items.forEach((item) => {
+      const li = document.createElement("li");
+      li.textContent = item;
+      list.appendChild(li);
+    });
+    host.appendChild(list);
+  });
 }
 
 // Closes the floating My Profile / Settings panels.
@@ -712,7 +747,7 @@ async function fetchDailyMails(date, creds) {
         },
       });
     } catch (err) {
-      continue; // not running here — try the next backend
+      continue; // unreachable — fall through to the error below
     }
 
     let data = null;
@@ -731,11 +766,11 @@ async function fetchDailyMails(date, creds) {
       seenErrors.push(new Error(reason));
       continue;
     }
-    seenErrors.push(new Error("The server is running an older version without mail details. Restart it with the updated backend."));
+    seenErrors.push(new Error("The server returned an unexpected reply. Please try again later."));
   }
 
   if (seenErrors.length) throw seenErrors[seenErrors.length - 1];
-  throw new Error("Could not reach any backend for the daily summary. Is the local server running?");
+  throw new Error("Could not reach the Mail IITB server for the daily summary. Check your internet connection and try again in a minute.");
 }
 
 // The server already hides OTP / login / bank mails; this repeats the check
@@ -802,6 +837,7 @@ function buildDailyPrompt(date, emails) {
       temperature: 0.2,
       responseMimeType: "application/json",
       maxOutputTokens: DAILY_MAX_OUTPUT_TOKENS,
+      thinkingConfig: { thinkingLevel: "low" },
     },
   };
 }
@@ -2287,7 +2323,7 @@ document.addEventListener("DOMContentLoaded", () => {
           chrome.storage.local.set({ customApiKey: key }, () => {
             if (modelSelect) {
               modelSelect.disabled = false;
-              showMessage(`Saved Successfully! Model selection enabled.`, "setup");
+              showMessage("Saved Successfully!", "setup");
             } else {
               showMessage("Saved Successfully!", "setup");
             }
@@ -2330,7 +2366,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (modelSelect) {
               modelSelect.disabled = false;
             }
-            showMessage("Saved successfully. Model selection enabled.", "setup");
+            showMessage("Saved successfully.", "setup");
           });
         } else {
           const errorData = await response.json();
@@ -2417,6 +2453,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const headerSettingsBtn = document.getElementById("headerSettingsBtn");
   if (headerSettingsBtn) headerSettingsBtn.addEventListener("click", () => openFromHeader("settings-section"));
+
+  const headerHelpBtn = document.getElementById("headerHelpBtn");
+  if (headerHelpBtn) headerHelpBtn.addEventListener("click", () => {
+    renderHelpGuide();
+    openFromHeader("help-section");
+  });
 
   // close button inside a floating panel
   document.querySelectorAll("[data-close-panel]").forEach(btn => {

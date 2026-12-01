@@ -18,15 +18,10 @@ from django.views.decorators.csrf import csrf_exempt
 
 from .sensitive import SENSITIVE_NOTE, SENSITIVE_SUBJECT, protect_mail
 
-DEFAULT_PROXY_MODEL = "gemini-3.8-flash"
+# Users cannot pick a model: every proxy request uses Flash-Lite first
+# (gemini-3.8-flash stays only as the fallback when Flash-Lite is unavailable).
+DEFAULT_PROXY_MODEL = "gemini-3.5-flash-lite"
 SUPPORTED_PROXY_MODELS = {
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-pro",
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-3.1-pro-preview",
-    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
 }
 
@@ -515,6 +510,10 @@ def sanitize_proxy_payload(payload):
         mime_type = requested_generation_config.get("responseMimeType")
         if mime_type in ("application/json", "text/plain"):
             generation_config["responseMimeType"] = mime_type
+
+        thinking = requested_generation_config.get("thinkingConfig")
+        if isinstance(thinking, dict) and thinking.get("thinkingLevel") in ("minimal", "low", "medium", "high"):
+            generation_config["thinkingConfig"] = {"thinkingLevel": thinking["thinkingLevel"]}
 
     sanitized_payload["generationConfig"] = generation_config
 

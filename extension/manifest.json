@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Mail IITB",
-  "version": "3.8",
+  "version": "3.8.3",
+  "description": "AI assistant for IIT Bombay webmail: summarize mails and attachments, chat with your inbox, draft replies.",
   "icons": {
     "16": "Icons/icon_16.png",
     "32": "Icons/icon_32.png",
@@ -29,8 +30,6 @@
     "*://webmail.iitb.ac.in/*",
     "*://*.iitb.ac.in/*",
     "https://www.googleapis.com/*",
-    "http://127.0.0.1:8000/*",
-    "http://localhost:8000/*",
     "https://webmail-extension-ugac-255781157096.asia-south1.run.app/api/daily-summary/",
     "https://webmail-extension-ugac-255781157096.asia-south1.run.app/api/gemini-proxy/",
     "https://webmail-extension-ugac-255781157096.asia-south1.run.app/api/mail-window/",
@@ -75,5 +74,4 @@
       "run_at": "document_idle"
     }
   ]
-
 }

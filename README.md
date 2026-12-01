@@ -234,6 +234,7 @@ automatically.
 node tests/sensitive.test.js     # 24/24 samples — server and extension rules agree
 node tests/retrieval.test.js     # BM25/vector/date/sensitive ranking
 node tests/attachment-cache.test.js  # chat attachment cache: caps, eviction, redaction keys
+node tests/chat-index.test.js       # chat mail index: short lines, cap, list questions, time range
 cd backend && python manage.py test api    # 37 tests: proxy sanitising, newest-contents
                                             # fix, inline images, PDF conversion,
                                             # rate limits, mail-window, daily summary
@@ -274,9 +275,10 @@ cd backend && python manage.py test api    # 37 tests: proxy sanitising, newest-
     Reply and a Compose → the draft ends with your real name/roll (with the
     auto-add toggle on). With a compose box open in webmail, **Insert Now** →
     “Signature inserted!”.
-11. **Model dropdown** (after saving a custom API key): only
-    `gemini-3.8-flash` and `gemini-3.5-flash-lite` are listed; an old saved
-    model (e.g. `gemini-2.5-flash`) auto-upgrades to `gemini-3.8-flash` on open.
+11. **Fixed model**: settings show no model dropdown, with or without a custom
+    API key. Every request uses `gemini-3.5-flash-lite` (falling back to
+    `gemini-3.8-flash` only if Flash-Lite is unavailable), even if an older
+    model was saved before.
 12. **Chat + open mail**: open a mail with a PDF → without closing it, ask the
     chat a question about the file → the status line ends with “used the open
     mail + its files” and the answer uses the PDF's content (needs a running
@@ -299,3 +301,19 @@ cd backend && python manage.py test api    # 37 tests: proxy sanitising, newest-
 - Deploy the backend with `requirements.txt` (the `pymupdf` entries are new) and
   confirm `/api/extract-pdf/` answers before testing attachment summaries against
   the hosted URL.
+
+---
+
+## User guide ("How to use")
+
+The team's *Features & How to Use* Google Doc now lives in `extension/guide.js`,
+reworded to match the real button names. It is used in two places:
+
+- **Side panel:** the **?** button in the header opens a *How to use* sheet.
+- **Chatbot:** when a question is about the extension itself ("how do I add my
+  API key?", "can you read pptx files?"), `context.js` adds the guide to the
+  prompt. Mail questions do not get it, so their prompt size is unchanged.
+  Guide questions also work before the first sync.
+
+Test: `node tests/guide.test.js`. If a button is renamed in `popup.html`, update
+`guide.js` too (the test checks the main labels still match).

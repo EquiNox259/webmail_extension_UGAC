@@ -6,7 +6,6 @@ const MAIL_WINDOW_META = "meta";
 const MAIL_WINDOW_META_KEY = "window";
 const MAIL_WINDOW_SYNC_GAP_MS = 5 * 60 * 1000;
 const MAIL_WINDOW_BACKEND_BASE = "https://webmail-extension-ugac-255781157096.asia-south1.run.app";
-const MAIL_WINDOW_LOCAL_CANDIDATES = ["http://127.0.0.1:8000", "http://localhost:8000"];
 
 // Gemini sometimes answers with LaTeX even when told not to. Convert the
 // common math bits to plain readable text before showing anything to the user.
@@ -36,38 +35,10 @@ function stripLatex(text) {
 let mailWindowDbPromise = null;
 
 // One backend for every feature (chat sync, daily summary, Gemini proxy, PDF
-// reading). Used by the side panel and, through importScripts, the worker.
-//
-// LOCAL-DEV: while we test locally, a server on localhost:8000 wins when it
-// answers. Before deploying, delete MAIL_WINDOW_LOCAL_CANDIDATES, the loop in
-// resolveBackend() and the localhost entries in manifest.json host_permissions.
-const BACKEND_PROBE_TTL_MS = 60 * 1000;
-let backendProbe = null; // { base, source, at }
-
-async function probeLocalBackend() {
-  for (const candidate of MAIL_WINDOW_LOCAL_CANDIDATES) {
-    try {
-      const options = { method: "GET", headers: { Accept: "application/json" } };
-      if (typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
-        options.signal = AbortSignal.timeout(1500);
-      }
-      const probe = await fetch(`${candidate}/api/mail-window/?days=1`, options);
-      const body = await probe.json();
-      if (body && typeof body.status === "string") return candidate;
-    } catch (err) {
-      // not running
-    }
-  }
-  return "";
-}
-
+// reading): the hosted Cloud Run server. Used by the side panel and, through
+// importScripts, the worker.
 async function resolveBackend() {
-  if (backendProbe && Date.now() - backendProbe.at < BACKEND_PROBE_TTL_MS) return backendProbe;
-  const local = await probeLocalBackend();
-  backendProbe = local
-    ? { base: local, source: "local", at: Date.now() }
-    : { base: MAIL_WINDOW_BACKEND_BASE, source: "hosted", at: Date.now() };
-  return backendProbe;
+  return { base: MAIL_WINDOW_BACKEND_BASE, source: "hosted", at: Date.now() };
 }
 
 async function buildBackendUrl(path) {
@@ -121,6 +92,36 @@ function openMailWindowDb() {
   return mailWindowDbPromise;
 }
 
+// A mail that leaves the 15-day window stays on this device while it still
+// mentions a date that has not passed yet (a quiz on 5 Nov announced on 1 Oct).
+// Plain notices and newsletters drop out as before.
+const MAIL_KEEP_MAX_DAYS = 120;
+const MAIL_KEEP_PATTERN = /\b(quiz\w*|exams?|mid-?sems?|end-?sems?|tests?|viva|deadlines?|due|submi\w*|assignments?|labs?|projects?|registrations?|register|apply|applications?|last date|events?|talks?|seminars?|workshops?|webinars?|lectures?|interviews?|presentations?|hackathons?|competitions?|meetings?|orientation)\b/i;
+
+function mailDayKey(date) {
+  const d = new Date(date);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// Last upcoming date the mail talks about, as YYYY-MM-DD, or "".
+function mailKeepUntil(row) {
+  if (!row || row.sensitive || !row.receivedAt || typeof retMentionedDates !== "function") return "";
+  const text = `${row.subject || ""}\n${row.body || row.excerpt || ""}`;
+  if (!MAIL_KEEP_PATTERN.test(text)) return "";
+  const received = new Date(row.receivedAt);
+  received.setHours(0, 0, 0, 0);
+  const limit = received.getTime() + MAIL_KEEP_MAX_DAYS * 86400000;
+  const dates = retMentionedDates(text, row.receivedAt)
+    .map((d) => d.getTime())
+    .filter((t) => t >= received.getTime() && t <= limit);
+  return dates.length ? mailDayKey(Math.max(...dates)) : "";
+}
+
+function mailStillUpcoming(row, todayKey = mailDayKey(Date.now())) {
+  const until = row.keepUntil !== undefined ? row.keepUntil : mailKeepUntil(row);
+  return !!until && until >= todayKey;
+}
+
 function normalizeWindowEmail(row) {
   const receivedAt = new Date(row.received_at);
   const base = {
@@ -146,7 +147,7 @@ function normalizeWindowEmail(row) {
   if (reason) {
     return { ...base, sensitive: reason, subject: SENSITIVE_SUBJECT, body: "", snippet: SENSITIVE_NOTE, excerpt: SENSITIVE_NOTE, attachments: [] };
   }
-  return {
+  const clean = {
     ...base,
     sensitive: null,
     subject: redactSecrets(row.subject || ""),
@@ -159,6 +160,8 @@ function normalizeWindowEmail(row) {
       .map((name) => String(name).slice(0, 120))
       .slice(0, 8),
   };
+  clean.keepUntil = mailKeepUntil(clean);
+  return clean;
 }
 
 async function detectMailWindowBackend() {
@@ -169,6 +172,14 @@ async function detectMailWindowBackend() {
 // The server keeps nothing: it reports every UID currently in the window, which
 // of them are unread, and sends full details only for mails newer than ours.
 async function applyMailWindowSync(payload, metaExtra = {}) {
+  // Read the old meta first: awaiting anything else inside the transaction
+  // would let IndexedDB close it.
+  const previousMeta = await getMailWindowMeta().catch(() => null);
+  // New UID numbering on the server (UIDVALIDITY changed): old UIDs could now
+  // point at other mails, so start clean. Otherwise a full sync just refreshes.
+  const uidReset = !!(payload.full && previousMeta && previousMeta.uidValidity &&
+    payload.uid_validity && String(previousMeta.uidValidity) !== String(payload.uid_validity));
+
   const db = await openMailWindowDb();
   const tx = db.transaction([MAIL_WINDOW_EMAILS, MAIL_WINDOW_META], "readwrite");
   const emailsStore = tx.objectStore(MAIL_WINDOW_EMAILS);
@@ -176,42 +187,59 @@ async function applyMailWindowSync(payload, metaExtra = {}) {
 
   const inWindow = new Set((payload.window_uids || []).map(Number));
   const unseen = new Set((payload.unseen_uids || []).map(Number));
-
-  if (payload.full) emailsStore.clear();
-
-  // Drop mails that left the window (older than 15 days, deleted or moved),
-  // and refresh read/unread for the ones we keep.
-  const cursorRequest = emailsStore.openCursor();
-  cursorRequest.onsuccess = () => {
-    const cursor = cursorRequest.result;
-    if (!cursor) return;
-    const row = cursor.value;
-    if (!inWindow.has(Number(row.uid))) {
-      cursor.delete();
-    } else {
-      const isRead = !unseen.has(Number(row.uid));
-      if (row.isRead !== isRead) cursor.update({ ...row, isRead });
-    }
-    cursor.continue();
+  const uids = [...inWindow];
+  const writeMeta = (keptOlder) => {
+    metaStore.put({
+      key: MAIL_WINDOW_META_KEY,
+      windowStart: payload.window_start,
+      windowEnd: payload.window_end,
+      syncedAt: payload.synced_at,
+      count: payload.total_in_window,
+      keptOlder,
+      full: !!payload.full,
+      uidValidity: payload.uid_validity || "",
+      maxUid: uids.length ? Math.max(...uids) : 0,
+      ...metaExtra,
+    });
   };
+
+  if (uidReset) {
+    emailsStore.clear();
+    writeMeta(0);
+  } else {
+    // Mails that left the window (older than 15 days, deleted or moved) are
+    // dropped, unless they still mention an upcoming date. Read/unread is
+    // refreshed for the rest.
+    const todayKey = mailDayKey(Date.now());
+    let keptOlder = 0;
+    const cursorRequest = emailsStore.openCursor();
+    cursorRequest.onsuccess = () => {
+      const cursor = cursorRequest.result;
+      if (!cursor) {
+        writeMeta(keptOlder);
+        return;
+      }
+      const row = cursor.value;
+      const uid = Number(row.uid);
+      if (!inWindow.has(uid)) {
+        if (mailStillUpcoming(row, todayKey)) {
+          keptOlder += 1;
+          if (!row.olderKept) cursor.update({ ...row, olderKept: true });
+        } else {
+          cursor.delete();
+        }
+      } else {
+        const isRead = !unseen.has(uid);
+        if (row.isRead !== isRead || row.olderKept) cursor.update({ ...row, isRead, olderKept: false });
+      }
+      cursor.continue();
+    };
+  }
 
   for (const raw of payload.emails || []) {
     const emailRow = normalizeWindowEmail(raw);
     if (emailRow.receivedAt) emailsStore.put(emailRow);
   }
-
-  const uids = [...inWindow];
-  metaStore.put({
-    key: MAIL_WINDOW_META_KEY,
-    windowStart: payload.window_start,
-    windowEnd: payload.window_end,
-    syncedAt: payload.synced_at,
-    count: payload.total_in_window,
-    full: !!payload.full,
-    uidValidity: payload.uid_validity || "",
-    maxUid: uids.length ? Math.max(...uids) : 0,
-    ...metaExtra,
-  });
 
   await idbTxDone(tx);
 }
@@ -371,7 +399,7 @@ async function syncMailWindow(options = {}) {
   } catch (err) {
     return {
       ok: false,
-      error: `Backend unreachable at ${base}. Is the local server running?`,
+      error: "Could not reach the Mail IITB server. Check your internet connection and try again in a minute.",
     };
   }
 

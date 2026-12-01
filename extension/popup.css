@@ -2352,3 +2352,17 @@ body.theme-dark .daily-pill.status-read { background: transparent; color: var(--
 .daily-pill.source-external { background: #fbf5ea; color: #9a7b4f; }
 body.theme-dark .daily-pill.source-internal { background: #1a1f26; color: #8b98a8; }
 body.theme-dark .daily-pill.source-external { background: #241f17; color: #b39a72; }
+
+/* scope / sync note under an answer: quiet grey, not a warning */
+.chat-note,
+body.theme-dark .chat-note { color: var(--muted) !important; font-size: 11px; font-style: normal; margin-top: 6px; }
+
+/* "How to use" sheet (guide.js) */
+.help-guide-list {
+  margin: 0 0 4px;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.help-guide-list li { margin-bottom: 6px; }

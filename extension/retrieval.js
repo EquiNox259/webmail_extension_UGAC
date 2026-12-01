@@ -124,6 +124,15 @@ function retParseTime(question, now = new Date()) {
   if ((m = q.match(/\b(?:next|coming|upcoming|following)\s+(\d{1,2})\s+days?\b/)) || (m = q.match(/\bin\s+(\d{1,2})\s+days\b/))) {
     return { start: today, end: retAddDays(today, Number(m[1])), mode: "mentioned" };
   }
+  if ((m = q.match(/\b(?:next|coming|upcoming|following)\s+(\d{1,2})\s+weeks?\b/)) || (m = q.match(/\bin\s+(\d{1,2})\s+weeks\b/))) {
+    return { start: today, end: retAddDays(today, Number(m[1]) * 7), mode: "mentioned" };
+  }
+  if ((m = q.match(/\b(?:next|coming|upcoming|following)\s+(\d{1,2})\s+months?\b/))) {
+    return { start: today, end: retAddDays(today, Number(m[1]) * 30), mode: "mentioned" };
+  }
+  if (/\bnext month\b/.test(q)) {
+    return { start: new Date(today.getFullYear(), today.getMonth() + 1, 1), end: new Date(today.getFullYear(), today.getMonth() + 2, 0), mode: "mentioned" };
+  }
   if (/\blast week\b/.test(q)) return { ...retWeekRange(today, -1), mode: "received" };
   if (/\bnext week\b/.test(q)) return { ...retWeekRange(today, 1), mode: "mentioned" };
   if (/\b(this|current)\s+week\b/.test(q)) return { ...retWeekRange(today, 0), mode: "either" };
